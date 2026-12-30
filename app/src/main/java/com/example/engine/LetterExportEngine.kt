@@ -1,0 +1,302 @@
+package com.example.engine
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import androidx.core.content.FileProvider
+import com.example.data.model.FieldCodec
+import com.example.data.model.LetterProject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.OutputStream
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+object LetterExportEngine {
+
+    private const val A4_WIDTH = 595
+    private const val A4_HEIGHT = 842
+    private const val MARGIN_H = 54
+    private const val MARGIN_TOP = 50
+    private const val MARGIN_BOTTOM = 50
+
+    /**
+     * Renders all specified recipient rows into a multi-page printable A4 PDF document.
+     */
+    fun writePdf(
+        project: LetterProject,
+        rowIndices: List<Int>,
+        output: OutputStream,
+        highlightMergedValues: Boolean = false
+    ) {
+        val document = PdfDocument()
+        val isSerif = project.fontStyle == LetterProject.FONT_SERIF
+        val bodyBaseTypeface = if (isSerif) Typeface.SERIF else Typeface.SANS_SERIF
+        val headTypeface = Typeface.create(bodyBaseTypeface, Typeface.BOLD)
+
+        val contentWidth = A4_WIDTH - (MARGIN_H * 2)
+
+        val headerTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 15f
+            typeface = headTypeface
+            textAlign = Paint.Align.CENTER
+        }
+        val headerSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1D4ED8")
+            textSize = 10.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val headerAddrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#475569")
+            textSize = 8.5f
+            typeface = Typeface.SANS_SERIF
+            textAlign = Paint.Align.CENTER
+        }
+        val rulePaint = Paint().apply {
+            color = Color.parseColor("#0F172A")
+            strokeWidth = 1.6f
+        }
+        val thinRulePaint = Paint().apply {
+            color = Color.parseColor("#CBD5E1")
+            strokeWidth = 0.7f
+        }
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 10.8f
+            typeface = bodyBaseTypeface
+        }
+        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64748B")
+            textSize = 8f
+            typeface = Typeface.SANS_SERIF
+            textAlign = Paint.Align.CENTER
+        }
+
+        val effectiveIndices = if (rowIndices.isEmpty()) listOf(-1) else rowIndices
+        var pageCounter = 1
+
+        effectiveIndices.forEach { rowIdx ->
+            val row = project.rows.getOrNull(rowIdx) ?: emptyMap()
+            val mergedText = FieldCodec.mergeText(
+                template = project.bodyTemplate,
+                row = row,
+                fields = project.fields,
+                fallbackToTag = true
+            )
+
+            val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH, A4_HEIGHT, pageCounter).create()
+            val page = document.startPage(pageInfo)
+            val canvas: Canvas = page.canvas
+            canvas.drawColor(Color.WHITE)
+
+            var y = MARGIN_TOP.toFloat()
+
+            // Optional letterhead
+            if (project.letterheadTitle.isNotBlank()) {
+                canvas.drawText(project.letterheadTitle.uppercase(), A4_WIDTH / 2f, y + 12f, headerTitlePaint)
+                y += 18f
+                if (project.letterheadSubtitle.isNotBlank()) {
+                    canvas.drawText(project.letterheadSubtitle, A4_WIDTH / 2f, y + 10f, headerSubPaint)
+                    y += 14f
+                }
+                if (project.letterheadAddress.isNotBlank()) {
+                    canvas.drawText(project.letterheadAddress, A4_WIDTH / 2f, y + 9f, headerAddrPaint)
+                    y += 15f
+                }
+                canvas.drawLine(MARGIN_H.toFloat(), y, (A4_WIDTH - MARGIN_H).toFloat(), y, rulePaint)
+                canvas.drawLine(MARGIN_H.toFloat(), y + 3f, (A4_WIDTH - MARGIN_H).toFloat(), y + 3f, thinRulePaint)
+                y += 26f
+            }
+
+            // Render body with StaticLayout
+            val styledBody = android.text.SpannableString(mergedText)
+            if (highlightMergedValues && row.isNotEmpty()) {
+                row.values.filter { it.isNotBlank() }.distinct().forEach { v ->
+                    var idx = mergedText.indexOf(v)
+                    while (idx >= 0) {
+                        styledBody.setSpan(
+                            android.text.style.BackgroundColorSpan(Color.parseColor("#DBEAFE")),
+                            idx,
+                            idx + v.length,
+                            android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                        styledBody.setSpan(
+                            android.text.style.ForegroundColorSpan(Color.parseColor("#1E3A8A")),
+                            idx,
+                            idx + v.length,
+                            android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                        idx = mergedText.indexOf(v, idx + v.length)
+                    }
+                }
+            }
+
+            val layout = StaticLayout.Builder
+                .obtain(styledBody, 0, styledBody.length, bodyPaint, contentWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(4f, 1.25f)
+                .build()
+
+            canvas.save()
+            canvas.translate(MARGIN_H.toFloat(), y)
+            layout.draw(canvas)
+            canvas.restore()
+
+            // Subtle footer
+            val footerText = "${project.title} • Halaman $pageCounter dari ${effectiveIndices.size}"
+            canvas.drawLine(
+                MARGIN_H.toFloat(),
+                (A4_HEIGHT - MARGIN_BOTTOM + 12).toFloat(),
+                (A4_WIDTH - MARGIN_H).toFloat(),
+                (A4_HEIGHT - MARGIN_BOTTOM + 12).toFloat(),
+                thinRulePaint
+            )
+            canvas.drawText(footerText, A4_WIDTH / 2f, (A4_HEIGHT - MARGIN_BOTTOM + 28).toFloat(), footerPaint)
+
+            document.finishPage(page)
+            pageCounter++
+        }
+
+        document.writeTo(output)
+        document.close()
+    }
+
+    /**
+     * Writes a valid single Microsoft Word (.docx) file containing one merged letter.
+     */
+    fun writeSingleDocx(
+        project: LetterProject,
+        row: Map<String, String>,
+        output: OutputStream
+    ) {
+        val bytes = buildDocxBytes(project, row)
+        output.write(bytes)
+    }
+
+    /**
+     * Writes a ZIP archive containing one individual .docx file per recipient row.
+     */
+    fun writeBulkDocxZip(
+        project: LetterProject,
+        output: OutputStream
+    ) {
+        val primaryKey = project.fields.firstOrNull {
+            it.key.contains("nama") || it.key.contains("penerima") || it.key.contains("pic")
+        }?.key ?: project.fields.firstOrNull()?.key
+
+        val rows = if (project.rows.isEmpty()) listOf(emptyMap()) else project.rows
+        ZipOutputStream(output).use { zip ->
+            rows.forEachIndexed { idx, row ->
+                val rawLabel = primaryKey?.let { row[it] }.orEmpty().ifBlank { "Surat_${idx + 1}" }
+                val safeName = rawLabel
+                    .replace(Regex("[^a-zA-Z0-9_\\- ]"), "")
+                    .trim()
+                    .replace(Regex("\\s+"), "_")
+                    .take(40)
+                    .ifBlank { "Surat_${idx + 1}" }
+                val fileName = "${String.format("%03d", idx + 1)}_${safeName}.docx"
+                zip.putNextEntry(ZipEntry(fileName))
+                zip.write(buildDocxBytes(project, row))
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun buildDocxBytes(project: LetterProject, row: Map<String, String>): ByteArray {
+        val mergedBody = FieldCodec.mergeText(project.bodyTemplate, row, project.fields, fallbackToTag = true)
+        val esc = SpreadsheetEngine::escapeXml
+        val fontName = if (project.fontStyle == LetterProject.FONT_SERIF) "Georgia" else "Calibri"
+
+        val bodyXml = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+            append("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">""")
+            append("<w:body>")
+
+            if (project.letterheadTitle.isNotBlank()) {
+                append(
+                    """<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="40"/></w:pPr>""" +
+                        """<w:r><w:rPr><w:rFonts w:ascii="$fontName" w:hAnsi="$fontName"/><w:b/><w:sz w:val="28"/><w:color w:val="0F172A"/></w:rPr>""" +
+                        """<w:t>${esc(project.letterheadTitle.uppercase())}</w:t></w:r></w:p>"""
+                )
+                if (project.letterheadSubtitle.isNotBlank()) {
+                    append(
+                        """<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="40"/></w:pPr>""" +
+                            """<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:b/><w:sz w:val="20"/><w:color w:val="1D4ED8"/></w:rPr>""" +
+                            """<w:t>${esc(project.letterheadSubtitle)}</w:t></w:r></w:p>"""
+                    )
+                }
+                if (project.letterheadAddress.isNotBlank()) {
+                    append(
+                        """<w:p><w:pPr><w:jc w:val="center"/><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="6" w:color="0F172A"/></w:pBdr><w:spacing w:after="240"/></w:pPr>""" +
+                            """<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="17"/><w:color w:val="475569"/></w:rPr>""" +
+                            """<w:t>${esc(project.letterheadAddress)}</w:t></w:r></w:p>"""
+                    )
+                }
+            }
+
+            mergedBody.split("\n").forEach { line ->
+                append(
+                    """<w:p><w:pPr><w:spacing w:after="60" w:line="280" w:lineRule="auto"/></w:pPr>""" +
+                        """<w:r><w:rPr><w:rFonts w:ascii="$fontName" w:hAnsi="$fontName"/><w:sz w:val="22"/><w:color w:val="0F172A"/></w:rPr>""" +
+                        """<w:t xml:space="preserve">${esc(line)}</w:t></w:r></w:p>"""
+                )
+            }
+
+            append("""<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr>""")
+            append("</w:body></w:document>")
+        }
+
+        val contentTypes = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"""
+
+        val rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"""
+
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zip ->
+            fun put(name: String, content: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content.toByteArray(StandardCharsets.UTF_8))
+                zip.closeEntry()
+            }
+            put("[Content_Types].xml", contentTypes)
+            put("_rels/.rels", rels)
+            put("word/document.xml", bodyXml)
+        }
+        return baos.toByteArray()
+    }
+
+    fun shareExportFile(
+        context: Context,
+        fileName: String,
+        mimeType: String,
+        writer: (OutputStream) -> Unit
+    ) {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(dir, fileName)
+        file.outputStream().use(writer)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Bagikan $fileName"))
+    }
+}

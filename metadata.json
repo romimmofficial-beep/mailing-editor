@@ -1,0 +1,6 @@
+{
+  "name": "SuratMasal",
+  "description": "Aplikasi edit dan mailing surat massal dengan blok redaksi biru dinamis, integrasi Excel (.xlsx/.csv), pratinjau A4, dan ekspor PDF/DOCX.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
