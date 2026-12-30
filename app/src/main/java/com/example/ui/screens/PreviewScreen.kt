@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,8 +61,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.LetterProject
+import com.example.ui.components.RichHtmlPreviewWebView
 import com.example.ui.components.StatusPill
-import com.example.ui.components.buildMergedPreviewAnnotatedString
+import com.example.ui.components.buildMergedPreviewHtml
 import com.example.ui.theme.BlueHighlightBg
 import com.example.ui.theme.BlueHighlightBorder
 import com.example.ui.theme.ExcelGreen
@@ -104,17 +106,11 @@ fun PreviewScreen(
     }
     var pickerOpen by remember { mutableStateOf(false) }
 
-    val letterFont = if (project.fontStyle == LetterProject.FONT_SERIF) LoraSerifFontFamily else JakartaFontFamily
-    val annotatedLetter = remember(project.bodyTemplate, currentRow, labelMap, highlightValues) {
-        buildMergedPreviewAnnotatedString(
-            template = project.bodyTemplate,
+    val previewHtml = remember(project, currentRow, highlightValues) {
+        buildMergedPreviewHtml(
+            project = project,
             row = currentRow,
-            labelMap = labelMap,
-            highlightValues = highlightValues,
-            highlightBg = BlueHighlightBg,
-            highlightFg = RoyalBlueDeep,
-            missingBg = WarningAmberSoft,
-            missingFg = WarningAmber
+            highlightValues = highlightValues
         )
     }
 
@@ -257,21 +253,34 @@ fun PreviewScreen(
                             modifier = Modifier.testTag("toggle_preview_highlight")
                         )
 
-                        if (totalRows > 0 && missingFields.isEmpty()) {
-                            StatusPill(
-                                text = "Lengkap",
-                                containerColor = ExcelGreenSoft,
-                                contentColor = ExcelGreenDark,
-                                icon = Icons.Rounded.CheckCircle
-                            )
-                        } else if (missingFields.isNotEmpty()) {
-                            StatusPill(
-                                text = "${missingFields.size} kosong",
-                                containerColor = WarningAmberSoft,
-                                contentColor = WarningAmber,
-                                icon = Icons.Outlined.WarningAmber,
-                                modifier = Modifier.clickable(onClick = onGoToData)
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (project.hasExactDocx) {
+                                StatusPill(
+                                    text = "DOCX Asli",
+                                    containerColor = ExcelGreenSoft,
+                                    contentColor = ExcelGreenDark,
+                                    icon = Icons.Rounded.CheckCircle
+                                )
+                            }
+                            if (totalRows > 0 && missingFields.isEmpty()) {
+                                StatusPill(
+                                    text = "Lengkap",
+                                    containerColor = ExcelGreenSoft,
+                                    contentColor = ExcelGreenDark,
+                                    icon = Icons.Rounded.CheckCircle
+                                )
+                            } else if (missingFields.isNotEmpty()) {
+                                StatusPill(
+                                    text = "${missingFields.size} kosong",
+                                    containerColor = WarningAmberSoft,
+                                    contentColor = WarningAmber,
+                                    icon = Icons.Outlined.WarningAmber,
+                                    modifier = Modifier.clickable(onClick = onGoToData)
+                                )
+                            }
                         }
                     }
                 }
@@ -294,79 +303,23 @@ fun PreviewScreen(
                         border = BorderStroke(0.8.dp, Color(0xFFD5DEE9)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp)
-                        ) {
-                            if (project.letterheadTitle.isNotBlank()) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = project.letterheadTitle.uppercase(),
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = letterFont,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.6.sp
-                                        ),
-                                        color = Color(0xFF0F172A),
-                                        textAlign = TextAlign.Center
-                                    )
-                                    if (project.letterheadSubtitle.isNotBlank()) {
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = project.letterheadSubtitle,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = RoyalBlue,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
-                                    if (project.letterheadAddress.isNotBlank()) {
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = project.letterheadAddress,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF475569),
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(2.dp)
-                                            .background(Color(0xFF0F172A))
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(0.8.dp)
-                                            .background(Color(0xFF94A3B8))
-                                    )
-                                    Spacer(modifier = Modifier.height(18.dp))
-                                }
-                            }
-
-                            Text(
-                                text = annotatedLetter,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = letterFont,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 22.sp
-                                ),
-                                color = Color(0xFF0F172A)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            RichHtmlPreviewWebView(
+                                html = previewHtml,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 420.dp)
+                                    .testTag("rich_preview_webview")
                             )
-
-                            Spacer(modifier = Modifier.height(24.dp))
                             HorizontalDivider(color = Color(0xFFE2E8F0))
-                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = "${project.title} • Pratinjau A4 • Halaman ${if (totalRows == 0) 1 else previewRowIndex + 1}/${totalRows.coerceAtLeast(1)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF64748B),
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp, horizontal = 12.dp)
                             )
                         }
                     }

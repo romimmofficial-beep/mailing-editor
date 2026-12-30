@@ -9,6 +9,11 @@ data class TemplateField(
     val sampleValue: String = ""
 )
 
+data class ExactReplacement(
+    val originalText: String,
+    val fieldKey: String
+)
+
 data class LetterProject(
     val id: Long = 0L,
     val title: String,
@@ -17,6 +22,10 @@ data class LetterProject(
     val letterheadSubtitle: String = "",
     val letterheadAddress: String = "",
     val bodyTemplate: String = "",
+    val htmlContent: String = "",
+    val originalDocxPath: String? = null,
+    val exactReplacements: List<ExactReplacement> = emptyList(),
+    val pageMarginCss: String? = null,
     val fontStyle: String = FONT_SERIF,
     val fields: List<TemplateField> = emptyList(),
     val rows: List<Map<String, String>> = emptyList(),
@@ -25,6 +34,9 @@ data class LetterProject(
 ) {
     val activeFieldKeys: List<String>
         get() = fields.map { it.key }
+
+    val hasExactDocx: Boolean
+        get() = !originalDocxPath.isNullOrBlank()
 
     fun missingCellsCount(): Int {
         if (fields.isEmpty() || rows.isEmpty()) return 0
@@ -188,6 +200,33 @@ object FieldCodec {
                 }
                 map
             }
+        }.getOrDefault(emptyList())
+    }
+
+    fun encodeExactReplacements(list: List<ExactReplacement>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("originalText", item.originalText)
+                    put("fieldKey", item.fieldKey)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    fun decodeExactReplacements(json: String): List<ExactReplacement> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            List(arr.length()) { i ->
+                val obj = arr.getJSONObject(i)
+                ExactReplacement(
+                    originalText = obj.optString("originalText"),
+                    fieldKey = obj.optString("fieldKey")
+                )
+            }.filter { it.originalText.isNotBlank() && it.fieldKey.isNotBlank() }
         }.getOrDefault(emptyList())
     }
 }

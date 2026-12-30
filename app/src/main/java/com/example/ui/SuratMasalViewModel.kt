@@ -203,6 +203,16 @@ Pengirim""".trimIndent(),
                 }
             }
             result.onSuccess { imported ->
+                val savedDocxPath = imported.originalDocxBytes?.let { rawBytes ->
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val dir = java.io.File(context.filesDir, "templates").apply { mkdirs() }
+                            val file = java.io.File(dir, "tpl_${System.currentTimeMillis()}.docx")
+                            file.writeBytes(rawBytes)
+                            file.absolutePath
+                        }.getOrNull()
+                    }
+                }
                 val project = LetterProject(
                     title = imported.title,
                     category = "Import",
@@ -210,6 +220,10 @@ Pengirim""".trimIndent(),
                     letterheadSubtitle = "",
                     letterheadAddress = "",
                     bodyTemplate = imported.bodyTemplate,
+                    htmlContent = imported.htmlContent,
+                    originalDocxPath = savedDocxPath,
+                    exactReplacements = imported.exactReplacements,
+                    pageMarginCss = imported.pageMarginCss,
                     fields = imported.detectedFields.ifEmpty {
                         listOf(TemplateField("nama_penerima", "Nama Penerima", ""))
                     },
@@ -289,15 +303,71 @@ Pengirim""".trimIndent(),
         }
     }
 
+    fun updateRichContent(newPlainBody: String, newHtmlContent: String) {
+        updateActiveProject { p ->
+            val existingByKey = p.fields.associateBy { it.key }
+            val keysInText = FieldCodec.extractTagKeys(newPlainBody)
+            val merged = LinkedHashMap<String, TemplateField>()
+            p.fields.forEach { merged[it.key] = it }
+            keysInText.forEach { k ->
+                if (!existingByKey.containsKey(k)) {
+                    merged[k] = TemplateField(k, FieldCodec.keyToLabel(k), "")
+                }
+            }
+            p.copy(
+                bodyTemplate = newPlainBody,
+                htmlContent = newHtmlContent,
+                fields = merged.values.toList()
+            )
+        }
+    }
+
+    fun registerBlueFieldFromOffice(originalText: String, label: String, sampleValue: String): TemplateField {
+        val cleanLabel = label.trim().ifBlank { originalText.trim() }
+        val key = FieldCodec.sanitizeKey(cleanLabel)
+        val field = TemplateField(key = key, label = cleanLabel, sampleValue = sampleValue.trim())
+        updateActiveProject(immediate = true) { p ->
+            val fields = p.fields.toMutableList()
+            val idx = fields.indexOfFirst { it.key == key }
+            if (idx >= 0) fields[idx] = field else fields.add(field)
+
+            val reps = p.exactReplacements.toMutableList()
+            val orig = originalText.trim()
+            if (orig.isNotBlank() && reps.none { it.originalText == orig }) {
+                reps.add(com.example.data.model.ExactReplacement(orig, key))
+            }
+
+            val rows = if (sampleValue.isNotBlank() && p.rows.isNotEmpty() && p.rows.first()[key].isNullOrBlank()) {
+                p.rows.mapIndexed { rIdx, r -> if (rIdx == 0) r + (key to sampleValue.trim()) else r }
+            } else p.rows
+
+            p.copy(fields = fields, exactReplacements = reps, rows = rows)
+        }
+        viewModelScope.launch {
+            _events.emit("Kolom \"$cleanLabel\" ditandai biru & ditambahkan ke Excel")
+        }
+        return field
+    }
+
     fun autoDetectTagsInEditor() {
         val project = _uiState.value.activeProject ?: return
         val (updatedBody, discovered) = FieldCodec.autoDetectPlaceholders(project.bodyTemplate)
+        val updatedHtml = if (project.htmlContent.isNotBlank()) {
+            val tagOrPlaceholder = Regex("""(<[^>]+>)|(\{\{([a-zA-Z0-9_\- ]+)\}\}|\{([a-zA-Z][a-zA-Z0-9_\- ]{1,32})\}|\[([a-zA-Z][a-zA-Z0-9_\- ]{1,32})\])""")
+            tagOrPlaceholder.replace(project.htmlContent) { m ->
+                if (m.groupValues[1].isNotEmpty()) return@replace m.value
+                val raw = m.groupValues[3].ifBlank { m.groupValues[4] }.ifBlank { m.groupValues[5] }
+                if (raw.isBlank()) m.value else "{{${FieldCodec.sanitizeKey(raw)}}}"
+            }
+        } else {
+            ""
+        }
         val merged = LinkedHashMap<String, TemplateField>()
         project.fields.forEach { merged[it.key] = it }
         discovered.forEach { f -> merged.putIfAbsent(f.key, f) }
         val addedCount = (merged.size - project.fields.size).coerceAtLeast(0)
         updateActiveProject(immediate = true) {
-            it.copy(bodyTemplate = updatedBody, fields = merged.values.toList())
+            it.copy(bodyTemplate = updatedBody, htmlContent = updatedHtml, fields = merged.values.toList())
         }
         viewModelScope.launch {
             _events.emit(
@@ -371,6 +441,16 @@ Pengirim""".trimIndent(),
                 p.bodyTemplate.replace("{{$oldKey}}", "{{$newKey}}")
             } else p.bodyTemplate
 
+            val updatedHtml = if (newKey != oldKey && p.htmlContent.isNotBlank()) {
+                p.htmlContent.replace("{{$oldKey}}", "{{$newKey}}")
+            } else p.htmlContent
+
+            val updatedReps = if (newKey != oldKey) {
+                p.exactReplacements.map { r ->
+                    if (r.fieldKey == oldKey) r.copy(fieldKey = newKey) else r
+                }
+            } else p.exactReplacements
+
             val updatedRows = if (newKey != oldKey) {
                 p.rows.map { row ->
                     val copy = LinkedHashMap(row)
@@ -382,7 +462,13 @@ Pengirim""".trimIndent(),
                 }
             } else p.rows
 
-            p.copy(bodyTemplate = updatedBody, fields = updatedFields, rows = updatedRows)
+            p.copy(
+                bodyTemplate = updatedBody,
+                htmlContent = updatedHtml,
+                exactReplacements = updatedReps,
+                fields = updatedFields,
+                rows = updatedRows
+            )
         }
         viewModelScope.launch { _events.emit("Kolom diperbarui menjadi \"$cleanLabel\"") }
     }
@@ -394,7 +480,16 @@ Pengirim""".trimIndent(),
             val updatedBody = if (stripFromBody) {
                 p.bodyTemplate.replace("{{$key}}", field?.sampleValue.orEmpty())
             } else p.bodyTemplate
-            p.copy(bodyTemplate = updatedBody, fields = updatedFields)
+            val updatedHtml = if (stripFromBody && p.htmlContent.isNotBlank()) {
+                p.htmlContent.replace("{{$key}}", field?.sampleValue.orEmpty())
+            } else p.htmlContent
+            val updatedReps = p.exactReplacements.filterNot { it.fieldKey == key }
+            p.copy(
+                bodyTemplate = updatedBody,
+                htmlContent = updatedHtml,
+                exactReplacements = updatedReps,
+                fields = updatedFields
+            )
         }
         viewModelScope.launch { _events.emit("Kolom dihapus dari daftar") }
     }

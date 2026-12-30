@@ -259,11 +259,34 @@ Kepala Divisi HRD`,
     return out;
   }
 
+  function htmlWithPills(html, fields) {
+    const labelMap = new Map(fields.map((f) => [f.key, f.label]));
+    return String(html ?? '').replace(/(<span class="var-pill"[\s\S]*?<\/span>|<[^>]+>)|(\{\{\s*([a-zA-Z0-9_\- ]+?)\s*\}\})/g, (full, tag, tok, raw) => {
+      if (tag) return tag;
+      const key = E.sanitizeKey(raw);
+      const label = labelMap.get(key) || E.keyToLabel(key);
+      return `<span class="var-pill" contenteditable="false" data-key="${escHtml(key)}">${escHtml(label)}</span>`;
+    });
+  }
+
+  function editorNodeToRichHtml(root) {
+    const clone = root.cloneNode(true);
+    clone.querySelectorAll('.var-pill').forEach((pill) => {
+      const key = pill.dataset.key || 'kolom';
+      pill.replaceWith(document.createTextNode(`{{${key}}}`));
+    });
+    return clone.innerHTML;
+  }
+
   function mergedLetterHtml(project, row, highlightValues) {
     const labelMap = new Map(project.fields.map((f) => [f.key, f.label]));
-    return escHtml(project.bodyTemplate).replace(/\{\{\s*([a-zA-Z0-9_\- ]+?)\s*\}\}/g, (_, raw) => {
+    const useRich = Boolean(project.htmlContent && project.htmlContent.trim());
+    const source = useRich ? project.htmlContent : escHtml(project.bodyTemplate);
+
+    return source.replace(/(<[^>]+>)|(\{\{\s*([a-zA-Z0-9_\- ]+?)\s*\}\})/g, (full, tag, tok, raw) => {
+      if (tag) return tag;
       const key = E.sanitizeKey(raw);
-      const val = row && row[key] ? String(row[key]).trim() : '';
+      const val = row && row[key] != null ? String(row[key]).trim() : '';
       if (val) {
         return highlightValues ? `<span class="merged-val">${escHtml(val)}</span>` : escHtml(val);
       }
@@ -459,44 +482,103 @@ Kepala Divisi HRD`,
     showToast('Template baru dibuat. Blok teks lalu klik Tandai Biru.');
   }
 
-  // ---------- Screen 2: Interactive Editor ----------
+  // ---------- Screen 2: Interactive MS Word-Style Office Editor ----------
   function renderEditor(container) {
     const p = activeProject();
     if (!p) return;
+    const isExactDocx = Boolean(p.originalDocxBase64);
+    const hasRichHtml = Boolean(p.htmlContent && p.htmlContent.trim());
+    const initialEditorHtml = hasRichHtml
+      ? htmlWithPills(p.htmlContent, p.fields)
+      : templateToEditorHtml(p.bodyTemplate, p.fields);
 
     container.innerHTML = `
-      <div class="page-header">
+      <div class="page-header" style="margin-bottom:12px;">
         <div style="flex:1;min-width:240px;">
           <label class="label">Judul Template</label>
           <input class="input" id="ed-title" value="${escHtml(p.title)}" />
         </div>
         <div class="btn-row" style="align-self:flex-end;">
+          ${isExactDocx ? '<span class="exact-badge">✓ Format DOCX Asli Terjaga</span>' : ''}
           <button class="btn btn-outline" id="ed-upload">Upload File Baru</button>
-          <button class="btn btn-outline-blue" id="ed-letterhead-toggle">Kop &amp; Font (${p.fontStyle === 'serif' ? 'Serif' : 'Sans'})</button>
+          ${!hasRichHtml ? `<button class="btn btn-outline-blue" id="ed-letterhead-toggle">Kop &amp; Font</button>` : ''}
         </div>
       </div>
 
-      ${state.showLetterhead ? `
-      <div class="card" style="margin-bottom:14px;">
+      ${state.showLetterhead && !hasRichHtml ? `
+      <div class="card" style="margin-bottom:12px;">
         <div style="font-size:13.5px;font-weight:700;">Pengaturan Kop Surat &amp; Huruf</div>
         <div class="letterhead-grid">
           <div><label class="label">Nama Instansi / Perusahaan</label><input class="input" id="lh-title" value="${escHtml(p.letterheadTitle)}" /></div>
           <div><label class="label">Divisi / Subjudul</label><input class="input" id="lh-sub" value="${escHtml(p.letterheadSubtitle)}" /></div>
           <div><label class="label">Alamat &amp; Kontak</label><input class="input" id="lh-addr" value="${escHtml(p.letterheadAddress)}" /></div>
         </div>
-        <div class="btn-row" style="margin-top:12px;">
-          <button class="btn ${p.fontStyle === 'serif' ? 'btn-primary' : 'btn-outline'}" id="font-serif">Serif Formal (Lora)</button>
-          <button class="btn ${p.fontStyle === 'sans' ? 'btn-primary' : 'btn-outline'}" id="font-sans">Sans Modern</button>
-        </div>
       </div>` : ''}
 
-      <div class="editor-toolbar">
-        <div class="btn-row">
-          <button class="btn btn-primary" id="btn-mark-blue">Tandai Redaksi Biru</button>
-          <button class="btn btn-outline-blue" id="btn-auto-detect">Deteksi Otomatis ({ }, [ ], ____)</button>
-          <button class="btn btn-outline" id="btn-add-col">+ Kolom Baru</button>
+      <!-- MS Word / Office Formatting Ribbon -->
+      <div class="office-ribbon" role="toolbar" aria-label="Toolbar Format Office">
+        <div class="ribbon-row">
+          <button class="rb-btn" data-cmd="undo" title="Urungkan (Undo)">↩</button>
+          <button class="rb-btn" data-cmd="redo" title="Ulangi (Redo)">↪</button>
+          <span class="ribbon-sep"></span>
+          <select class="rb-select" id="rb-style" title="Gaya Paragraf">
+            <option value="P">Normal</option>
+            <option value="H1">Judul (H1)</option>
+            <option value="H2">Subjudul (H2)</option>
+            <option value="H3">Heading 3</option>
+          </select>
+          <select class="rb-select" id="rb-font" title="Jenis Huruf">
+            <option value="Times New Roman, serif">Times New Roman</option>
+            <option value="Lora, Georgia, serif">Lora (Serif)</option>
+            <option value="Georgia, serif">Georgia</option>
+            <option value="Calibri, Arial, sans-serif">Calibri</option>
+            <option value="Arial, sans-serif">Arial</option>
+            <option value="Plus Jakarta Sans, sans-serif">Plus Jakarta Sans</option>
+            <option value="Courier New, monospace">Courier New</option>
+          </select>
+          <select class="rb-select" id="rb-size" title="Ukuran Huruf">
+            <option value="1">8 pt</option>
+            <option value="2">10 pt</option>
+            <option value="3" selected>12 pt</option>
+            <option value="4">14 pt</option>
+            <option value="5">18 pt</option>
+            <option value="6">24 pt</option>
+            <option value="7">32 pt</option>
+          </select>
+          <span class="ribbon-sep"></span>
+          <button class="rb-btn" data-cmd="bold" title="Tebal (Bold)"><strong>B</strong></button>
+          <button class="rb-btn" data-cmd="italic" title="Miring (Italic)"><em>I</em></button>
+          <button class="rb-btn" data-cmd="underline" title="Garis Bawah (Underline)"><u>U</u></button>
+          <button class="rb-btn" data-cmd="strikeThrough" title="Coret (Strikethrough)"><s>S</s></button>
+          <span class="ribbon-sep"></span>
+          <label class="rb-color" title="Warna Teks">A <input type="color" id="rb-fg" value="#0f172a" /></label>
+          <label class="rb-color" title="Warna Stabilo / Sorotan">🖍 <input type="color" id="rb-bg" value="#fef08a" /></label>
         </div>
-        <div class="editor-tip">💡 Blok/seleksi kata apa saja di dalam surat lalu klik <strong>Tandai Redaksi Biru</strong> untuk menjadikannya kolom Excel dinamis otomatis.</div>
+        <div class="ribbon-row">
+          <button class="rb-btn" data-cmd="justifyLeft" title="Rata Kiri">⬅</button>
+          <button class="rb-btn" data-cmd="justifyCenter" title="Rata Tengah">⬌</button>
+          <button class="rb-btn" data-cmd="justifyRight" title="Rata Kanan">➡</button>
+          <button class="rb-btn" data-cmd="justifyFull" title="Rata Kiri-Kanan (Justify)">☰</button>
+          <span class="ribbon-sep"></span>
+          <button class="rb-btn" data-cmd="insertUnorderedList" title="Daftar Poin">• List</button>
+          <button class="rb-btn" data-cmd="insertOrderedList" title="Daftar Nomor">1. List</button>
+          <button class="rb-btn" data-cmd="outdent" title="Kurangi Indent">⇤</button>
+          <button class="rb-btn" data-cmd="indent" title="Tambah Indent">⇥</button>
+          <span class="ribbon-sep"></span>
+          <select class="rb-select" id="rb-leading" title="Spasi Baris">
+            <option value="1.15">Spasi 1.15</option>
+            <option value="1.0">Spasi 1.0</option>
+            <option value="1.5" selected>Spasi 1.5</option>
+            <option value="2.0">Spasi 2.0</option>
+          </select>
+          <button class="rb-btn" id="rb-insert-table" title="Sisipkan Tabel">⊞ Tabel</button>
+          <button class="rb-btn" data-cmd="insertHorizontalRule" title="Sisipkan Garis Horizontal">― Garis</button>
+          <button class="rb-btn" data-cmd="removeFormat" title="Hapus Format">Tx</button>
+          <span class="ribbon-sep"></span>
+          <button class="btn btn-primary" id="btn-mark-blue" style="min-height:32px;padding:0 12px;font-size:12.5px;">Tandai Biru</button>
+          <button class="btn btn-outline-blue" id="btn-auto-detect" style="min-height:32px;padding:0 10px;font-size:12px;">Auto Deteksi</button>
+          <button class="btn btn-outline" id="btn-add-col" style="min-height:32px;padding:0 10px;font-size:12px;">+ Kolom</button>
+        </div>
       </div>
 
       <div class="chips-bar">
@@ -510,19 +592,22 @@ Kepala Divisi HRD`,
       </div>
 
       <div class="paper-editor-shell">
-        <div class="paper-sheet">
-          ${p.letterheadTitle ? `
+        <div class="paper-sheet" style="${p.pageMargin ? `padding:${escHtml(p.pageMargin)};` : ''}">
+          ${!hasRichHtml && p.letterheadTitle ? `
             <div class="kop">
               <div class="kop-title">${escHtml(p.letterheadTitle)}</div>
               ${p.letterheadSubtitle ? `<div class="kop-sub">${escHtml(p.letterheadSubtitle)}</div>` : ''}
               ${p.letterheadAddress ? `<div class="kop-addr">${escHtml(p.letterheadAddress)}</div>` : ''}
               <hr class="kop-rule" /><hr class="kop-rule-thin" />
             </div>` : ''}
-          <div class="rich-editor ${p.fontStyle}" id="rich-editor" contenteditable="true" spellcheck="false">${templateToEditorHtml(p.bodyTemplate, p.fields)}</div>
+          <div class="rich-editor ${p.fontStyle}" id="rich-editor" contenteditable="true" spellcheck="false">${initialEditorHtml}</div>
         </div>
       </div>
 
-      <div class="btn-row" style="justify-content:flex-end;margin-top:16px;">
+      <div class="btn-row" style="justify-content:space-between;margin-top:16px;align-items:center;">
+        <span style="font-size:12px;color:var(--ink-2);">
+          ${isExactDocx ? '💡 Ekspor <strong>DOCX / ZIP DOCX</strong> tetap menjaga logo, tabel, margin &amp; gaya asli file yang Anda upload.' : '💡 Blok kata di dalam surat lalu klik <strong>Tandai Biru</strong> untuk menjadikannya kolom Excel otomatis.'}
+        </span>
         <button class="btn btn-primary" id="ed-next-data">Lanjut ke Data Massal (${p.fields.length} Kolom) →</button>
       </div>
     `;
@@ -535,24 +620,102 @@ Kepala Divisi HRD`,
         savedRange = sel.getRangeAt(0).cloneRange();
       }
     };
-    editorEl.addEventListener('mouseup', captureSelection);
-    editorEl.addEventListener('keyup', captureSelection);
-    editorEl.addEventListener('input', () => {
+    const restoreSelection = () => {
+      editorEl.focus();
+      if (savedRange) {
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(savedRange);
+      }
+    };
+    const syncEditor = () => {
       p.bodyTemplate = editorNodeToTemplate(editorEl);
+      p.htmlContent = editorNodeToRichHtml(editorEl);
       p.updatedAt = Date.now();
       saveState();
+    };
+
+    editorEl.addEventListener('mouseup', captureSelection);
+    editorEl.addEventListener('keyup', captureSelection);
+    editorEl.addEventListener('input', syncEditor);
+
+    // Wire Office Ribbon commands
+    container.querySelectorAll('[data-cmd]').forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => e.preventDefault());
+      btn.onclick = () => {
+        restoreSelection();
+        document.execCommand(btn.dataset.cmd, false, null);
+        syncEditor();
+      };
     });
+
+    document.getElementById('rb-style').onchange = (e) => {
+      restoreSelection();
+      document.execCommand('formatBlock', false, e.target.value);
+      syncEditor();
+    };
+    document.getElementById('rb-font').onchange = (e) => {
+      restoreSelection();
+      document.execCommand('fontName', false, e.target.value);
+      syncEditor();
+    };
+    document.getElementById('rb-size').onchange = (e) => {
+      restoreSelection();
+      document.execCommand('fontSize', false, e.target.value);
+      syncEditor();
+    };
+    document.getElementById('rb-fg').oninput = (e) => {
+      restoreSelection();
+      document.execCommand('foreColor', false, e.target.value);
+      syncEditor();
+    };
+    document.getElementById('rb-bg').oninput = (e) => {
+      restoreSelection();
+      document.execCommand('hiliteColor', false, e.target.value);
+      syncEditor();
+    };
+    document.getElementById('rb-leading').onchange = (e) => {
+      editorEl.style.lineHeight = e.target.value;
+      syncEditor();
+    };
+    document.getElementById('rb-insert-table').onclick = () => {
+      openModal(
+        'Sisipkan Tabel',
+        `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div><label class="label">Jumlah Baris</label><input class="input" type="number" id="tbl-rows" min="1" max="20" value="3" /></div>
+          <div><label class="label">Jumlah Kolom</label><input class="input" type="number" id="tbl-cols" min="1" max="10" value="3" /></div>
+        </div>`,
+        `<button class="btn btn-outline" id="m-cancel">Batal</button><button class="btn btn-primary" id="m-ok">Sisipkan</button>`
+      );
+      document.getElementById('m-cancel').onclick = closeModal;
+      document.getElementById('m-ok').onclick = () => {
+        const rows = Math.max(1, Math.min(20, parseInt(document.getElementById('tbl-rows').value || '3', 10)));
+        const cols = Math.max(1, Math.min(10, parseInt(document.getElementById('tbl-cols').value || '3', 10)));
+        let tbl = '<table class="doc-table" style="width:100%;border-collapse:collapse;margin:8pt 0;">';
+        for (let r = 0; r < rows; r++) {
+          tbl += '<tr>';
+          for (let c = 0; c < cols; c++) {
+            tbl += `<td style="border:1px solid #cbd5e1;padding:6px 8px;">${r === 0 ? `<strong>Kolom ${c + 1}</strong>` : '&nbsp;'}</td>`;
+          }
+          tbl += '</tr>';
+        }
+        tbl += '</table><p><br/></p>';
+        restoreSelection();
+        document.execCommand('insertHTML', false, tbl);
+        syncEditor();
+        closeModal();
+      };
+    };
 
     document.getElementById('ed-title').oninput = (e) => { p.title = e.target.value; saveState(); updateSidebar(); };
     document.getElementById('ed-upload').onclick = () => document.getElementById('template-file-input').click();
-    document.getElementById('ed-letterhead-toggle').onclick = () => { state.showLetterhead = !state.showLetterhead; renderEditor(container); };
+    const lhToggle = document.getElementById('ed-letterhead-toggle');
+    if (lhToggle) lhToggle.onclick = () => { state.showLetterhead = !state.showLetterhead; renderEditor(container); };
 
-    if (state.showLetterhead) {
+    if (state.showLetterhead && !hasRichHtml) {
       document.getElementById('lh-title').oninput = (e) => { p.letterheadTitle = e.target.value; saveState(); };
       document.getElementById('lh-sub').oninput = (e) => { p.letterheadSubtitle = e.target.value; saveState(); };
       document.getElementById('lh-addr').oninput = (e) => { p.letterheadAddress = e.target.value; saveState(); };
-      document.getElementById('font-serif').onclick = () => { p.fontStyle = 'serif'; saveState(); renderEditor(container); };
-      document.getElementById('font-sans').onclick = () => { p.fontStyle = 'sans'; saveState(); renderEditor(container); };
     }
 
     document.getElementById('btn-mark-blue').onclick = () => {
@@ -578,6 +741,13 @@ Kepala Divisi HRD`,
         if (existing) { existing.label = label; if (sample) existing.sampleValue = sample; }
         else p.fields.push({ key, label, sampleValue: sample });
 
+        // Track exact original text so original DOCX cloning also replaces it cleanly!
+        if (selectedText) {
+          p.exactReplacements = p.exactReplacements || [];
+          if (!p.exactReplacements.some((r) => r.originalText === selectedText)) {
+            p.exactReplacements.push({ originalText: selectedText, fieldKey: key });
+          }
+        }
         if (sample && p.rows.length > 0 && !p.rows[0][key]) p.rows[0][key] = sample;
 
         const pill = document.createElement('span');
@@ -595,8 +765,7 @@ Kepala Divisi HRD`,
           editorEl.appendChild(document.createTextNode(' '));
           editorEl.appendChild(pill);
         }
-        p.bodyTemplate = editorNodeToTemplate(editorEl);
-        saveState();
+        syncEditor();
         closeModal();
         renderEditor(container);
         showToast(`Kolom "${label}" ditandai biru & ditambahkan ke Excel`);
@@ -604,13 +773,21 @@ Kepala Divisi HRD`,
     };
 
     document.getElementById('btn-auto-detect').onclick = () => {
-      const currentBody = editorNodeToTemplate(editorEl);
-      const res = E.autoDetectPlaceholders(currentBody);
-      p.bodyTemplate = res.body;
+      syncEditor();
+      const auto = E.autoDetectPlaceholders(p.bodyTemplate);
+      p.bodyTemplate = auto.body;
       let added = 0;
-      res.fields.forEach((f) => {
+      auto.fields.forEach((f) => {
         if (!p.fields.some((x) => x.key === f.key)) { p.fields.push(f); added++; }
       });
+      if (p.htmlContent) {
+        const fmap = new Map(p.fields.map((f) => [f.key, f]));
+        p.htmlContent = p.htmlContent.replace(/(<[^>]+>)|(\{(?!\{)\s*([a-zA-Z0-9_\- ]+?)\s*\}(?!\})|\[\s*([a-zA-Z0-9_\- ]{2,40}?)\s*\])/g, (full, tag, tok, g1, g2) => {
+          if (tag) return tag;
+          const k = E.sanitizeKey(g1 || g2);
+          return fmap.has(k) ? `{{${k}}}` : full;
+        });
+      }
       saveState();
       renderEditor(container);
       showToast(added > 0 ? `${added} placeholder otomatis ditandai biru!` : 'Semua placeholder sudah ditandai biru.');
@@ -979,8 +1156,8 @@ Kepala Divisi HRD`,
       </div>
 
       <div class="paper-editor-shell">
-        <div class="paper-sheet">
-          ${p.letterheadTitle ? `
+        <div class="paper-sheet" style="${p.pageMargin ? `padding:${escHtml(p.pageMargin)};` : ''}">
+          ${!p.htmlContent && p.letterheadTitle ? `
             <div class="kop">
               <div class="kop-title">${escHtml(p.letterheadTitle)}</div>
               ${p.letterheadSubtitle ? `<div class="kop-sub">${escHtml(p.letterheadSubtitle)}</div>` : ''}
@@ -998,16 +1175,24 @@ Kepala Divisi HRD`,
     document.getElementById('pv-select').onchange = (e) => { state.previewIdx = parseInt(e.target.value, 10); renderPreview(container); };
     document.getElementById('pv-hl-toggle').onclick = () => { state.highlightPreview = !state.highlightPreview; renderPreview(container); };
 
-    document.getElementById('btn-one-docx').onclick = () => {
-      const bytes = E.buildDocxBytes(p, row);
-      triggerDownload(bytes, `${slug}_${idx + 1}.docx`, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-      showToast(`Surat #${idx + 1} (.docx) diunduh`);
+    document.getElementById('btn-one-docx').onclick = async () => {
+      try {
+        const bytes = await E.buildDocxBytesSmart(p, row);
+        triggerDownload(bytes, `${slug}_${idx + 1}.docx`, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        showToast(p.originalDocxBase64 ? `Surat #${idx + 1} (.docx asli) diunduh` : `Surat #${idx + 1} (.docx) diunduh`);
+      } catch (err) {
+        showToast('Gagal mengekspor DOCX: ' + (err.message || err));
+      }
     };
 
-    document.getElementById('btn-zip-docx').onclick = () => {
-      const bytes = E.buildBulkDocxZip(p);
-      triggerDownload(bytes, `${slug}_massal_docx.zip`, 'application/zip');
-      showToast(`Arsip ZIP (${Math.max(1, total)} file DOCX) diunduh`);
+    document.getElementById('btn-zip-docx').onclick = async () => {
+      try {
+        const bytes = await E.buildBulkDocxZipSmart(p);
+        triggerDownload(bytes, `${slug}_massal_docx.zip`, 'application/zip');
+        showToast(`Arsip ZIP (${Math.max(1, total)} file DOCX) diunduh`);
+      } catch (err) {
+        showToast('Gagal membuat ZIP DOCX: ' + (err.message || err));
+      }
     };
 
     document.getElementById('btn-print-pdf').onclick = () => {
@@ -1015,7 +1200,7 @@ Kepala Divisi HRD`,
       const rows = p.rows.length > 0 ? p.rows : [{}];
       printArea.innerHTML = rows.map((r, i) => `
         <div class="print-page">
-          ${p.letterheadTitle ? `
+          ${!p.htmlContent && p.letterheadTitle ? `
             <div class="kop">
               <div class="kop-title">${escHtml(p.letterheadTitle)}</div>
               ${p.letterheadSubtitle ? `<div class="kop-sub">${escHtml(p.letterheadSubtitle)}</div>` : ''}
@@ -1047,6 +1232,11 @@ Kepala Divisi HRD`,
         sourceFileName: imported.fileName,
         updatedAt: Date.now(),
         bodyTemplate: imported.bodyTemplate,
+        htmlContent: imported.htmlContent || '',
+        originalDocxBase64: imported.originalDocxBase64 || null,
+        exactReplacements: imported.exactReplacements || [],
+        pageMargin: imported.pageMargin || null,
+        useExactDocx: Boolean(imported.originalDocxBase64),
         fields: imported.detectedFields.length > 0 ? imported.detectedFields : [{ key: 'nama_penerima', label: 'Nama Penerima', sampleValue: '' }],
         rows: []
       };

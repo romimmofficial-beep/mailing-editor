@@ -1,5 +1,6 @@
 package com.example.engine
 
+import com.example.data.model.ExactReplacement
 import com.example.data.model.FieldCodec
 import com.example.data.model.TemplateField
 import org.xmlpull.v1.XmlPullParser
@@ -16,7 +17,11 @@ data class ImportedTemplate(
     val fileName: String,
     val bodyTemplate: String,
     val detectedFields: List<TemplateField>,
-    val blueHighlightedCount: Int
+    val blueHighlightedCount: Int,
+    val htmlContent: String = "",
+    val originalDocxBytes: ByteArray? = null,
+    val exactReplacements: List<ExactReplacement> = emptyList(),
+    val pageMarginCss: String? = null
 )
 
 object TemplateImporter {
@@ -35,7 +40,20 @@ object TemplateImporter {
             (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte())
 
         return when {
-            isZipDocx -> parseDocx(cleanTitle, fileName, bytes)
+            isZipDocx -> {
+                val rich = DocxRichEngine.parseRich(bytes)
+                ImportedTemplate(
+                    title = cleanTitle,
+                    fileName = fileName,
+                    bodyTemplate = rich.bodyTemplate,
+                    detectedFields = rich.fields,
+                    blueHighlightedCount = rich.blueCount,
+                    htmlContent = rich.htmlContent,
+                    originalDocxBytes = bytes,
+                    exactReplacements = rich.exactReplacements,
+                    pageMarginCss = rich.pageMarginCss
+                )
+            }
             lower.endsWith(".html") || lower.endsWith(".htm") -> parseHtml(cleanTitle, fileName, String(bytes, StandardCharsets.UTF_8))
             else -> parsePlainText(cleanTitle, fileName, String(bytes, StandardCharsets.UTF_8))
         }

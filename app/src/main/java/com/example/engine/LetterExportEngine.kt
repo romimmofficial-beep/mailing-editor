@@ -213,6 +213,18 @@ object LetterExportEngine {
     }
 
     private fun buildDocxBytes(project: LetterProject, row: Map<String, String>): ByteArray {
+        val origPath = project.originalDocxPath
+        if (!origPath.isNullOrBlank()) {
+            val origFile = File(origPath)
+            if (origFile.exists() && origFile.length() > 0L) {
+                return DocxRichEngine.patchDocxBytes(
+                    originalBytes = origFile.readBytes(),
+                    row = row,
+                    fields = project.fields,
+                    exactReplacements = project.exactReplacements
+                )
+            }
+        }
         val mergedBody = FieldCodec.mergeText(project.bodyTemplate, row, project.fields, fallbackToTag = true)
         val esc = SpreadsheetEngine::escapeXml
         val fontName = if (project.fontStyle == LetterProject.FONT_SERIF) "Georgia" else "Calibri"

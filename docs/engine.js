@@ -316,6 +316,10 @@
 
     const isZip = lower.endsWith('.docx') || (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B);
     if (isZip) {
+      if (global.SuratDocxRich) {
+        const entries = await readZip(arrayBuffer);
+        return global.SuratDocxRich.importDocxRich(title, fileName, arrayBuffer, entries, sanitizeKey, autoDetectPlaceholders);
+      }
       return parseDocx(title, fileName, arrayBuffer);
     }
     const text = decoder.decode(bytes).replace(/^\uFEFF/, '');
@@ -781,6 +785,36 @@
     return buildZip(files);
   }
 
+  async function buildDocxBytesSmart(project, row) {
+    if (project.originalDocxBase64 && project.useExactDocx !== false && global.SuratDocxRich) {
+      return global.SuratDocxRich.patchOriginalDocx(
+        project.originalDocxBase64,
+        row,
+        project.fields || [],
+        project.exactReplacements || [],
+        readZip,
+        buildZip,
+        sanitizeKey
+      );
+    }
+    return buildDocxBytes(project, row);
+  }
+
+  async function buildBulkDocxZipSmart(project) {
+    const primaryKey = (project.fields.find((f) => /nama|penerima|pic/.test(f.key)) || project.fields[0])?.key;
+    const rows = project.rows.length > 0 ? project.rows : [{}];
+    const files = [];
+    for (let idx = 0; idx < rows.length; idx++) {
+      const row = rows[idx];
+      const raw = (primaryKey && row[primaryKey]) ? row[primaryKey] : `Surat_${idx + 1}`;
+      const safe = String(raw).replace(/[^a-zA-Z0-9_\- ]/g, '').trim().replace(/\s+/g, '_').slice(0, 40) || `Surat_${idx + 1}`;
+      const num = String(idx + 1).padStart(3, '0');
+      const data = await buildDocxBytesSmart(project, row);
+      files.push({ name: `${num}_${safe}.docx`, data });
+    }
+    return buildZip(files);
+  }
+
   global.SuratEngine = {
     sanitizeKey,
     keyToLabel,
@@ -792,6 +826,10 @@
     buildCsvString,
     readSpreadsheetFile,
     buildDocxBytes,
-    buildBulkDocxZip
+    buildBulkDocxZip,
+    buildDocxBytesSmart,
+    buildBulkDocxZipSmart,
+    readZip,
+    buildZip
   };
 })(typeof window !== 'undefined' ? window : globalThis);

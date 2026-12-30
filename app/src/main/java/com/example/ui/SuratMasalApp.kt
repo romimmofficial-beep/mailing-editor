@@ -346,9 +346,9 @@ fun SuratMasalApp(
                                             fontStyle = font
                                         )
                                     },
-                                    onUpdateBody = viewModel::updateBodyTemplate,
+                                    onUpdateRichContent = viewModel::updateRichContent,
                                     onAutoDetect = viewModel::autoDetectTagsInEditor,
-                                    onMarkSelection = viewModel::markSelectionAsField,
+                                    onRegisterBlueField = viewModel::registerBlueFieldFromOffice,
                                     onAddField = viewModel::addManualField,
                                     onRenameField = viewModel::renameField,
                                     onRemoveField = viewModel::removeField,

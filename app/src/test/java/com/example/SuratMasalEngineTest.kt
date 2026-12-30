@@ -136,4 +136,76 @@ class SuratMasalEngineTest {
         assertEquals(project.rows.size, entries.size)
         assertTrue(entries.all { it.endsWith(".docx") })
     }
+
+    @Test
+    fun docxRichEnginePreservesExactFormattingAndPatchesSplitRunsAndHeaders() {
+        val docXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:jc w:val="center"/></w:pPr>
+      <w:r><w:rPr><w:b/></w:rPr><w:t>UNDANGAN RESMI</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Kepada Yth. </w:t></w:r>
+      <w:r><w:t>{na</w:t></w:r>
+      <w:r><w:t>ma}</w:t></w:r>
+      <w:r><w:t> di Jakarta</w:t></w:r>
+    </w:p>
+    <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Agenda</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+  </w:body>
+</w:document>"""
+        val hdrXml = """<?xml version="1.0" encoding="UTF-8"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>KOP {instansi}</w:t></w:r></w:p></w:hdr>"""
+        val ftrXml = """<?xml version="1.0" encoding="UTF-8"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Footer {instansi}</w:t></w:r></w:p></w:ftr>"""
+
+        val docxBytes = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                zip.putNextEntry(ZipEntry("word/document.xml"))
+                zip.write(docXml.toByteArray(StandardCharsets.UTF_8))
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("word/header1.xml"))
+                zip.write(hdrXml.toByteArray(StandardCharsets.UTF_8))
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("word/footer1.xml"))
+                zip.write(ftrXml.toByteArray(StandardCharsets.UTF_8))
+                zip.closeEntry()
+            }
+        }.toByteArray()
+
+        val patched = com.example.engine.DocxRichEngine.patchDocxBytes(
+            originalBytes = docxBytes,
+            fields = listOf(
+                TemplateField("nama", "Nama", ""),
+                TemplateField("instansi", "Instansi", ""),
+                TemplateField("kota", "Kota", "")
+            ),
+            row = mapOf(
+                "nama" to "Dewi Lestari",
+                "instansi" to "PT Karya Mandiri",
+                "kota" to "Yogyakarta"
+            ),
+            exactReplacements = listOf(
+                com.example.data.model.ExactReplacement("Jakarta", "kota")
+            )
+        )
+
+        val entries = mutableMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(patched)).use { zip ->
+            var e = zip.nextEntry
+            while (e != null) {
+                entries[e.name] = String(zip.readBytes(), StandardCharsets.UTF_8)
+                zip.closeEntry()
+                e = zip.nextEntry
+            }
+        }
+
+        val outDoc = entries["word/document.xml"].orEmpty()
+        assertTrue(outDoc.contains("Dewi Lestari"))
+        assertTrue(outDoc.contains("Yogyakarta"))
+        assertTrue(outDoc.contains("""w:val="center""""))
+        assertTrue(outDoc.contains("<w:b/>"))
+        assertTrue(outDoc.contains("<w:tbl>"))
+        assertTrue(entries["word/header1.xml"].orEmpty().contains("PT Karya Mandiri"))
+        assertTrue(entries["word/footer1.xml"].orEmpty().contains("PT Karya Mandiri"))
+    }
 }

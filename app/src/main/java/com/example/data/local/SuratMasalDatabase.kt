@@ -11,6 +11,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.model.FieldCodec
 import com.example.data.model.LetterProject
 import kotlinx.coroutines.flow.Flow
@@ -24,6 +26,10 @@ data class LetterProjectEntity(
     val letterheadSubtitle: String,
     val letterheadAddress: String,
     val bodyTemplate: String,
+    val htmlContent: String = "",
+    val originalDocxPath: String? = null,
+    val exactReplacementsJson: String = "[]",
+    val pageMarginCss: String? = null,
     val fontStyle: String,
     val fieldsJson: String,
     val rowsJson: String,
@@ -39,6 +45,10 @@ fun LetterProjectEntity.toDomain(): LetterProject = LetterProject(
     letterheadSubtitle = letterheadSubtitle,
     letterheadAddress = letterheadAddress,
     bodyTemplate = bodyTemplate,
+    htmlContent = htmlContent,
+    originalDocxPath = originalDocxPath,
+    exactReplacements = FieldCodec.decodeExactReplacements(exactReplacementsJson),
+    pageMarginCss = pageMarginCss,
     fontStyle = fontStyle,
     fields = FieldCodec.decodeFields(fieldsJson),
     rows = FieldCodec.decodeRows(rowsJson),
@@ -54,6 +64,10 @@ fun LetterProject.toEntity(): LetterProjectEntity = LetterProjectEntity(
     letterheadSubtitle = letterheadSubtitle,
     letterheadAddress = letterheadAddress,
     bodyTemplate = bodyTemplate,
+    htmlContent = htmlContent,
+    originalDocxPath = originalDocxPath,
+    exactReplacementsJson = FieldCodec.encodeExactReplacements(exactReplacements),
+    pageMarginCss = pageMarginCss,
     fontStyle = fontStyle,
     fieldsJson = FieldCodec.encodeFields(fields),
     rowsJson = FieldCodec.encodeRows(rows),
@@ -81,13 +95,22 @@ interface LetterProjectDao {
 
 @Database(
     entities = [LetterProjectEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SuratMasalDatabase : RoomDatabase() {
     abstract fun letterProjectDao(): LetterProjectDao
 
     companion object {
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE letter_projects ADD COLUMN htmlContent TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE letter_projects ADD COLUMN originalDocxPath TEXT")
+                db.execSQL("ALTER TABLE letter_projects ADD COLUMN exactReplacementsJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE letter_projects ADD COLUMN pageMarginCss TEXT")
+            }
+        }
+
         @Volatile
         private var instance: SuratMasalDatabase? = null
 
@@ -97,7 +120,10 @@ abstract class SuratMasalDatabase : RoomDatabase() {
                     context.applicationContext,
                     SuratMasalDatabase::class.java,
                     "suratmasal.db"
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
         }
     }
